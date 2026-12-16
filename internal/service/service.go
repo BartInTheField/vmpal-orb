@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -119,9 +120,22 @@ func Install(exe string) (plist, logFile string, err error) {
 	if err = os.WriteFile(plist, []byte(plistXML(exe, logFile, env)), 0o644); err != nil {
 		return
 	}
-	_ = launchctl("bootout", domain()+"/"+Label) // not loaded is fine
+	unload()
 	err = launchctl("bootstrap", domain(), plist)
 	return
+}
+
+// unload stops the LaunchAgent if it's loaded and waits until launchd lets it go: bootstrapping
+// it again while the old one still stops fails with an I/O error.
+func unload() {
+	target := domain() + "/" + Label
+	_ = launchctl("bootout", target) // not loaded is fine
+	for range 60 {
+		if exec.Command("/bin/launchctl", "print", target).Run() != nil {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }
 
 // Uninstall unloads the LaunchAgent and removes its plist.
@@ -130,7 +144,7 @@ func Uninstall() error {
 	if err != nil {
 		return err
 	}
-	_ = launchctl("bootout", domain()+"/"+Label)
+	unload()
 	if err := os.Remove(plist); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

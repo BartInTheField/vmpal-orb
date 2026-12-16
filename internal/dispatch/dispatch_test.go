@@ -16,14 +16,16 @@ import (
 
 // fakeVMs keeps VMs in memory and records each call.
 type fakeVMs struct {
-	mu        sync.Mutex
-	vms       map[string]string // name → state
-	calls     []string
-	startErr  error
-	stopErr   error
-	execErr   error
-	execAdmin []bool
-	execEnv   [][]string
+	mu           sync.Mutex
+	vms          map[string]string // name → state
+	calls        []string
+	startErr     error
+	stopErr      error
+	suspendErr   error
+	execErr      error
+	execFailures int // when > 0, only that many execs fail with execErr
+	execAdmin    []bool
+	execEnv      [][]string
 }
 
 func newFake(vms map[string]string) *fakeVMs {
@@ -101,6 +103,17 @@ func (f *fakeVMs) Stop(_ context.Context, vm string, force bool, _ time.Duration
 	return nil
 }
 
+func (f *fakeVMs) Suspend(_ context.Context, vm string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("suspend %s", vm)
+	if f.suspendErr != nil {
+		return f.suspendErr
+	}
+	f.vms[vm] = "suspended"
+	return nil
+}
+
 func (f *fakeVMs) Delete(_ context.Context, vm string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -117,6 +130,12 @@ func (f *fakeVMs) Exec(_ context.Context, vm string, opts vmpal.ExecOptions, com
 	f.execEnv = append(f.execEnv, opts.Env)
 	if f.vms[vm] != "running" {
 		return errors.New("not running")
+	}
+	if f.execFailures > 0 {
+		f.execFailures--
+		if f.execFailures == 0 {
+			defer func() { f.execErr = nil }()
+		}
 	}
 	return f.execErr
 }
@@ -242,24 +261,32 @@ func TestSpawnBootstrapFailureFails(t *testing.T) {
 	}
 }
 
-func TestPauseStopsRunningOrb(t *testing.T) {
+func TestPauseSuspendsRunningOrb(t *testing.T) {
 	f := newFake(map[string]string{"amp-T-1": "running"})
 	if err := newDispatcher(t, f).Run(context.Background(), Job{Operation: "pause", OrbID: "amp-T-1"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"exec amp-T-1", "stop amp-T-1 force=false"}
+	want := []string{"exec amp-T-1", "suspend amp-T-1"}
 	if !slices.Equal(f.calls, want) {
 		t.Fatalf("calls = %q, want %q", f.calls, want)
 	}
+}
+
+func TestPauseShutsDownWhenSuspendFails(t *testing.T) {
+	f := newFake(map[string]string{"amp-T-1": "running"})
+	f.suspendErr = errors.New("can't suspend")
+	if err := newDispatcher(t, f).Run(context.Background(), Job{Operation: "pause", OrbID: "amp-T-1"}); err != nil {
+		t.Fatal(err)
+	}
 	if f.vms["amp-T-1"] != "stopped" {
-		t.Fatal("orb still running")
+		t.Fatalf("state = %s, want stopped; calls = %q", f.vms["amp-T-1"], f.calls)
 	}
 }
 
 func TestPauseIsIdempotent(t *testing.T) {
-	f := newFake(map[string]string{"amp-T-1": "stopped"})
+	f := newFake(map[string]string{"amp-T-1": "stopped", "amp-T-2": "suspended"})
 	d := newDispatcher(t, f)
-	for _, id := range []string{"amp-T-1", "amp-T-missing"} {
+	for _, id := range []string{"amp-T-1", "amp-T-2", "amp-T-missing"} {
 		if err := d.Run(context.Background(), Job{Operation: "pause", OrbID: id}); err != nil {
 			t.Fatal(err)
 		}
@@ -269,10 +296,36 @@ func TestPauseIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestSnapshotOfSuspendedOrbBootsFresh(t *testing.T) {
+	f := newFake(map[string]string{"amp-T-1": "suspended"})
+	j := Job{Operation: "pause", OrbID: "amp-T-1", SnapshotID: "s1"}
+	if err := newDispatcher(t, f).Run(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"start amp-T-1", "exec amp-T-1", "stop amp-T-1 force=false", "clone amp-T-1 amp-snapshot-s1"}
+	if !slices.Equal(f.calls, want) {
+		t.Fatalf("calls = %q, want %q", f.calls, want)
+	}
+}
+
+func TestSpawnRetriesBootstrapAfterResume(t *testing.T) {
+	f := newFake(map[string]string{"tmpl": "stopped", "amp-T-1": "suspended"})
+	f.execErr = errors.New("VMPal Tools disconnected")
+	f.execFailures = 1
+	if err := newDispatcher(t, f).Run(context.Background(), spawnJob("amp-T-1")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"start amp-T-1", "exec amp-T-1", "exec amp-T-1"}
+	if !slices.Equal(f.calls, want) {
+		t.Fatalf("calls = %q, want %q", f.calls, want)
+	}
+}
+
 func TestPauseForcesOffWhenShutDownFails(t *testing.T) {
 	f := newFake(map[string]string{"amp-T-1": "running"})
 	f.stopErr = errors.New("timed out")
-	if err := newDispatcher(t, f).Run(context.Background(), Job{Operation: "pause", OrbID: "amp-T-1"}); err != nil {
+	j := Job{Operation: "pause", OrbID: "amp-T-1", SnapshotID: "s1"}
+	if err := newDispatcher(t, f).Run(context.Background(), j); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(f.calls, "stop amp-T-1 force=true") {

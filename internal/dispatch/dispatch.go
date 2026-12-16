@@ -42,6 +42,7 @@ type VMs interface {
 	Start(ctx context.Context, vm string, timeout time.Duration) error
 	Wait(ctx context.Context, vm, until string, timeout time.Duration) error
 	Stop(ctx context.Context, vm string, force bool, timeout time.Duration) error
+	Suspend(ctx context.Context, vm string) error
 	Delete(ctx context.Context, vm string) error
 	Exec(ctx context.Context, vm string, opts vmpal.ExecOptions, command ...string) error
 }
@@ -170,15 +171,32 @@ func (d *Dispatcher) spawn(ctx context.Context, j Job) error {
 		env = append(env, "AMP_URL")
 	}
 	opts := vmpal.ExecOptions{Admin: true, Env: env, Timeout: 30 * time.Second}
-	if err := d.VMs.Exec(ctx, j.OrbID, opts, "/bin/sh", "-c", bootstrapScript); err != nil {
-		return fmt.Errorf("starting amp orb bootstrap in %s: %w", j.OrbID, err)
+	// Right after a suspended VM resumes, VMPal Tools can drop the first command; the script is safe to repeat.
+	for attempt := range 3 {
+		if attempt > 0 {
+			d.logf("retrying: %v", err)
+			time.Sleep(time.Second)
+		}
+		if err = d.VMs.Exec(ctx, j.OrbID, opts, "/bin/sh", "-c", bootstrapScript); err == nil {
+			return nil
+		}
 	}
-	return nil
+	return fmt.Errorf("starting amp orb bootstrap in %s: %w", j.OrbID, err)
 }
 
 // bootstrapScript runs as root in the orb. The token arrives in the environment (vmpal exec --env NAME),
 // so it never shows on a command line, and lands in a root-only file the bootstrap unit reads.
+//
+// The agent, its terminals and services run as children of the bootstrap. KillMode=process keeps
+// them running when a spawn restarts the unit on a resumed orb. It's set here, not in the template,
+// so orbs cloned from snapshots of older templates get it too.
 const bootstrapScript = `set -eu
+dropin=/etc/systemd/system/` + BootstrapUnit + `.d/vmpal-orb.conf
+if [ ! -f "$dropin" ]; then
+  mkdir -p "$(dirname "$dropin")"
+  printf '[Service]\nKillMode=process\n' > "$dropin"
+  systemctl daemon-reload
+fi
 umask 077
 mkdir -p /etc/amp-orb
 {
@@ -199,6 +217,12 @@ rm -f /etc/amp-orb/env
 sync
 `
 
+// suspendScript runs as root in the orb before it's suspended. It leaves the agent's processes
+// running, since keeping them is the point of suspending; the next spawn brings a new token.
+const suspendScript = `rm -f /etc/amp-orb/env
+sync
+`
+
 func (d *Dispatcher) applySize(ctx context.Context, vm string) error {
 	var args []string
 	if d.Cfg.CPUs > 0 {
@@ -213,7 +237,8 @@ func (d *Dispatcher) applySize(ctx context.Context, vm string) error {
 	return d.VMs.Set(ctx, vm, args...)
 }
 
-// pause shuts the orb's VM down, keeping its disk, and keeps a clone of it as the snapshot if asked.
+// pause suspends the orb's VM, keeping its memory and disk. To save a snapshot it shuts the VM
+// down instead, since only a shut-down VM can be cloned, and keeps a clone of it.
 func (d *Dispatcher) pause(ctx context.Context, j Job) error {
 	info, err := d.VMs.Info(ctx, j.OrbID)
 	if err != nil {
@@ -223,13 +248,23 @@ func (d *Dispatcher) pause(ctx context.Context, j Job) error {
 		d.logf("%s doesn't exist; nothing to pause", j.OrbID)
 		return nil
 	}
+	if j.SnapshotID == "" {
+		if info.State == "stopped" || info.State == "suspended" {
+			return nil
+		}
+		return d.suspend(ctx, j.OrbID)
+	}
+	if info.State == "suspended" {
+		// Start it to shut it down properly: a clone of it must boot fresh.
+		if err := d.VMs.Start(ctx, j.OrbID, 3*time.Minute); err != nil {
+			return fmt.Errorf("starting suspended %s to save a snapshot: %w", j.OrbID, err)
+		}
+		info.State = "running"
+	}
 	if info.State != "stopped" {
 		if err := d.shutDown(ctx, j.OrbID); err != nil {
 			return err
 		}
-	}
-	if j.SnapshotID == "" {
-		return nil
 	}
 
 	snap := d.SnapshotVM(j.SnapshotID)
@@ -245,6 +280,23 @@ func (d *Dispatcher) pause(ctx context.Context, j Job) error {
 	}
 	d.logf("saving snapshot %s from %s", snap, j.OrbID)
 	return d.VMs.Clone(ctx, j.OrbID, snap)
+}
+
+// suspend saves a running VM's memory to disk, falling back to shutting it down.
+func (d *Dispatcher) suspend(ctx context.Context, vm string) error {
+	cleanCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	if err := d.VMs.Exec(cleanCtx, vm, vmpal.ExecOptions{Admin: true, Timeout: 30 * time.Second}, "/bin/sh", "-c", suspendScript); err != nil {
+		d.logf("cleanup in %s skipped: %v", vm, err)
+	}
+	cancel()
+
+	d.logf("suspending %s", vm)
+	err := d.VMs.Suspend(ctx, vm)
+	if err == nil {
+		return nil
+	}
+	d.logf("%s didn't suspend (%v); shutting it down", vm, err)
+	return d.shutDown(ctx, vm)
 }
 
 // shutDown cleans up in a VM and stops it.

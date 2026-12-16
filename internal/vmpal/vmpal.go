@@ -187,6 +187,12 @@ func (c *Client) Stop(ctx context.Context, vm string, force bool, timeout time.D
 	return err
 }
 
+// Suspend saves a running VM's memory to disk and closes it. Start picks up where it left off.
+func (c *Client) Suspend(ctx context.Context, vm string) error {
+	_, err := c.Run(ctx, "suspend", vm)
+	return err
+}
+
 // Delete deletes a VM for good, turning it off first if it runs.
 func (c *Client) Delete(ctx context.Context, vm string) error {
 	_, err := c.Run(ctx, "delete", vm, "--force", "--permanently")

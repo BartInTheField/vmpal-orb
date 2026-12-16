@@ -4,7 +4,9 @@
 set -euo pipefail
 
 ORB_USER=user
-AMP_HOME=/opt/amp
+# Where `amp orb bootstrap` installs the current Amp CLI. A current one here saves each new orb a
+# 150 MB download, so `vmpal-orb template update` refreshes it.
+AMP_HOME=/home/$ORB_USER/.amp
 UNIT=/etc/systemd/system/amp-orb-bootstrap.service
 
 log() { printf '\n==> %s\n' "$*"; }
@@ -55,7 +57,8 @@ chown -R "$ORB_USER:$ORB_USER" "$AMP_HOME"
 curl -fsSL https://ampcode.com/install.sh -o /tmp/amp-install.sh
 sudo -u "$ORB_USER" -H env AMP_HOME="$AMP_HOME" bash /tmp/amp-install.sh
 rm -f /tmp/amp-install.sh
-ln -sf "$AMP_HOME/bin/amp" /usr/local/bin/amp
+ln -sfn "$AMP_HOME/bin/amp" /usr/local/bin/amp
+rm -rf /opt/amp # where older templates kept it
 /usr/local/bin/amp --version
 
 log "Installing the amp orb bootstrap unit"

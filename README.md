@@ -49,8 +49,9 @@ amp -ox "your first message" --orb-provider mac-vmpal
 | Amp job | What vmpal-orb does |
 |---|---|
 | `spawn`, new orb | `vmpal clone <template> --name $ORB_ID` (or the snapshot VM), optional `vmpal set` for size, `vmpal start --wait --background`, then starts `amp orb bootstrap` in the VM |
-| `spawn`, existing orb | `vmpal start`, then bootstrap with the new token |
-| `pause` | removes the token, `vmpal stop` (falls back to `--force`); with `ORB_SNAPSHOT_ID` also clones the stopped orb as `amp-snapshot-<id>` |
+| `spawn`, existing orb | `vmpal start` (a suspended orb picks up where it left off in about 2 seconds), then bootstrap with the new token |
+| `pause` | removes the token, `vmpal suspend`, which keeps memory, so the agent, terminals and portal services keep running (falls back to shutting down) |
+| `pause` with `ORB_SNAPSHOT_ID` | removes the token, `vmpal stop` (falls back to `--force`), and clones the stopped orb as `amp-snapshot-<id>` |
 | `delete` | `vmpal delete --force --permanently` |
 
 Every operation is idempotent, holds a per-orb lock, and finishes well inside Amp's five-minute limit.
@@ -71,6 +72,8 @@ Project snapshots are supported: a thread that names a snapshot clones `amp-snap
 
 Add your own toolchains by starting the template (`vmpal start amp-orb-template`), installing them, and shutting it down. Or edit
 `internal/template/provision.sh` and run `vmpal-orb template update`, which also updates packages and Amp. New orbs pick up template changes; existing ones keep their disk.
+
+Amp brings `amp` in each new orb up to its latest release before the agent starts, a 150 MB download when the template's copy is old. Run `vmpal-orb template update` now and then to keep that check a no-op.
 
 The orb token never appears on a command line: it goes from the provider's environment through `vmpal exec --env ORB_TOKEN` into a root-only file.
 
@@ -114,7 +117,7 @@ ORB_OPERATION=delete ORB_ID=amp-T-… vmpal-orb
 
 ## Limits
 
-- Paused orbs lose memory (VMPal stops the VM; the disk is kept). Resume is a cold boot, about 7 seconds.
+- A suspended orb keeps its memory in a file next to its disk, up to the orb's memory size. An orb paused to save a snapshot is shut down and loses its memory; its next start is a cold boot, about 7 seconds.
 - `ORB_IMAGE` is ignored: orbs are VMs, not containers. Customize the template instead.
 - Snapshot VMs (`amp-snapshot-*`) are kept until replaced; `amp projects snapshots delete` doesn't reach them. Delete stale ones with `vmpal delete <name> --permanently`.
 - Run one provider per token (Amp splits jobs between providers on one token).

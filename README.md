@@ -86,15 +86,20 @@ Environment variables. `service install` saves the ones set when you run it into
 | `VMPAL_ORB_TEMPLATE` | `amp-orb-template` | VM orbs are cloned from |
 | `VMPAL_ORB_CPUS` | template's | CPUs per orb |
 | `VMPAL_ORB_MEMORY` | template's | GB of memory per orb |
+| `VMPAL_ORB_TYPES` | `default=4:8,large=8:16` | CPUs and GB of memory per orb type; `VMPAL_ORB_CPUS` and `VMPAL_ORB_MEMORY` apply only when it has no `default` |
 | `VMPAL_ORB_SNAPSHOT_PREFIX` | `amp-snapshot-` | name prefix of snapshot VMs |
 | `VMPAL_ORB_VMPAL` | `vmpal` on PATH, else the binary inside VMPal.app | |
 | `VMPAL_ORB_STATE_DIR` | `~/Library/Application Support/vmpal-orb` | per-orb locks |
 | `AMP_ORB_PROVIDER_TOKEN` | Keychain | overrides the stored token |
 
-Example: bigger orbs.
+### Orb types
+
+In Amp, open **Settings → Orbs**, edit the provider, and add the orb types `default` and `large` under **Orb types**. Members then pick a type when they start a thread, and Amp passes it as `ORB_TYPE`. vmpal-orb sizes a new orb by its type: `default` (or none) gets 4 CPUs and 8 GB, `large` 8 CPUs and 16 GB. A thread keeps its type for life; a type Amp sends that `VMPAL_ORB_TYPES` lacks fails the spawn with a hint.
+
+Example: add a `huge` type.
 
 ```sh
-VMPAL_ORB_CPUS=8 VMPAL_ORB_MEMORY=16 vmpal-orb service install
+VMPAL_ORB_TYPES=default=4:8,large=8:16,huge=12:32 vmpal-orb service install
 ```
 
 ## Day to day

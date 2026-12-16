@@ -50,6 +50,7 @@ Settings (environment; service install keeps those set when it runs):
   VMPAL_ORB_TEMPLATE         VM orbs are cloned from (default amp-orb-template)
   VMPAL_ORB_CPUS             CPUs per orb (default: the template's)
   VMPAL_ORB_MEMORY           GB of memory per orb (default: the template's)
+  VMPAL_ORB_TYPES            size per orb type, as name=cpus:memoryGB (default default=4:8,large=8:16)
   VMPAL_ORB_SNAPSHOT_PREFIX  name prefix of project snapshot VMs (default amp-snapshot-)
   VMPAL_ORB_VMPAL            the vmpal binary (default: vmpal on PATH, else the one in VMPal.app)
   VMPAL_ORB_STATE_DIR        locks (default ~/Library/Application Support/vmpal-orb)

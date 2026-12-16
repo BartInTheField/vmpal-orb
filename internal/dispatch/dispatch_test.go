@@ -198,6 +198,43 @@ func TestSpawnAppliesSize(t *testing.T) {
 	}
 }
 
+func TestSpawnSizesNewOrbByType(t *testing.T) {
+	types, err := config.ParseTypes(config.DefaultTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for orbType, want := range map[string]string{
+		"large":   "set amp-T-1 --cpus 8 --memory 16",
+		"default": "set amp-T-1 --cpus 4 --memory 8",
+		"":        "set amp-T-1 --cpus 4 --memory 8",
+	} {
+		f := newFake(map[string]string{"tmpl": "stopped"})
+		d := newDispatcher(t, f)
+		d.Cfg.Types = types
+		j := spawnJob("amp-T-1")
+		j.Type = orbType
+		if err := d.Run(context.Background(), j); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(f.calls, want) {
+			t.Errorf("type %q: calls = %q, want %q", orbType, f.calls, want)
+		}
+	}
+}
+
+func TestSpawnOfUnknownTypeFailsBeforeCloning(t *testing.T) {
+	f := newFake(map[string]string{"tmpl": "stopped"})
+	j := spawnJob("amp-T-1")
+	j.Type = "gpu"
+	err := newDispatcher(t, f).Run(context.Background(), j)
+	if err == nil || !strings.Contains(err.Error(), "VMPAL_ORB_TYPES") {
+		t.Fatalf("err = %v, want a hint to add the type", err)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("calls = %q, want none", f.calls)
+	}
+}
+
 func TestSpawnResumesExistingOrb(t *testing.T) {
 	f := newFake(map[string]string{"tmpl": "stopped", "amp-T-1": "stopped"})
 	if err := newDispatcher(t, f).Run(context.Background(), spawnJob("amp-T-1")); err != nil {

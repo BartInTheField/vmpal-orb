@@ -7,6 +7,7 @@
 //	ORB_ID           the orb, e.g. amp-<thread id>; used as the VM's name
 //	ORB_IMAGE        spawn only; ignored, since orbs here are VMs cloned from a template
 //	ORB_SNAPSHOT_ID  the project snapshot to boot from (spawn) or save (pause), if any
+//	ORB_TYPE         spawn only; the orb type the thread picked, which sets a new orb's size
 //	ORB_TOKEN        spawn only; the orb's credential, passed to `amp orb bootstrap`
 //	AMP_URL          spawn only; the Amp server, if not ampcode.com
 //
@@ -55,7 +56,8 @@ type Job struct {
 	OrbID      string
 	Image      string
 	SnapshotID string
-	HasToken   bool // ORB_TOKEN is set; its value stays in the environment, never in arguments
+	Type       string // ORB_TYPE: the orb type the thread picked, if the provider has types
+	HasToken   bool   // ORB_TOKEN is set; its value stays in the environment, never in arguments
 	HasAmpURL  bool
 }
 
@@ -68,6 +70,7 @@ func JobFromEnv() (Job, error) {
 		OrbID:      os.Getenv("ORB_ID"),
 		Image:      os.Getenv("ORB_IMAGE"),
 		SnapshotID: os.Getenv("ORB_SNAPSHOT_ID"),
+		Type:       os.Getenv("ORB_TYPE"),
 		HasToken:   os.Getenv("ORB_TOKEN") != "",
 		HasAmpURL:  os.Getenv("AMP_URL") != "",
 	}
@@ -133,6 +136,10 @@ func (d *Dispatcher) spawn(ctx context.Context, j Job) error {
 		return err
 	}
 	if info == nil {
+		size, err := d.size(j.Type)
+		if err != nil {
+			return err
+		}
 		src := d.Cfg.Template
 		if j.SnapshotID != "" {
 			snap, err := d.VMs.Info(ctx, d.SnapshotVM(j.SnapshotID))
@@ -152,7 +159,7 @@ func (d *Dispatcher) spawn(ctx context.Context, j Job) error {
 		if err := d.VMs.Clone(ctx, src, j.OrbID); err != nil {
 			return fmt.Errorf("cloning %s (it must exist and be shut down; see `vmpal-orb template create`): %w", src, err)
 		}
-		if err := d.applySize(ctx, j.OrbID); err != nil {
+		if err := d.applySize(ctx, j.OrbID, size); err != nil {
 			return err
 		}
 	}
@@ -223,13 +230,29 @@ const suspendScript = `rm -f /etc/amp-orb/env
 sync
 `
 
-func (d *Dispatcher) applySize(ctx context.Context, vm string) error {
-	var args []string
-	if d.Cfg.CPUs > 0 {
-		args = append(args, "--cpus", fmt.Sprint(d.Cfg.CPUs))
+// size returns the hardware for an orb type; no type means "default". A thread keeps its type
+// for life, so only a new orb's size is set.
+func (d *Dispatcher) size(orbType string) (config.Size, error) {
+	if orbType == "" {
+		orbType = "default"
 	}
-	if d.Cfg.MemoryGB > 0 {
-		args = append(args, "--memory", fmt.Sprint(d.Cfg.MemoryGB))
+	s, ok := d.Cfg.Types[orbType]
+	if !ok && orbType == "default" {
+		return config.Size{CPUs: d.Cfg.CPUs, MemoryGB: d.Cfg.MemoryGB}, nil
+	}
+	if !ok {
+		return s, fmt.Errorf("unknown ORB_TYPE %q: add it to VMPAL_ORB_TYPES as %s=cpus:memoryGB", orbType, orbType)
+	}
+	return s, nil
+}
+
+func (d *Dispatcher) applySize(ctx context.Context, vm string, s config.Size) error {
+	var args []string
+	if s.CPUs > 0 {
+		args = append(args, "--cpus", fmt.Sprint(s.CPUs))
+	}
+	if s.MemoryGB > 0 {
+		args = append(args, "--memory", fmt.Sprint(s.MemoryGB))
 	}
 	if len(args) == 0 {
 		return nil

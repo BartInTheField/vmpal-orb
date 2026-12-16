@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -38,6 +39,7 @@ const BootstrapUnit = "amp-orb-bootstrap.service"
 // VMs is the part of vmpal that dispatch uses.
 type VMs interface {
 	Info(ctx context.Context, vm string) (*vmpal.Info, error)
+	List(ctx context.Context) ([]vmpal.Info, error)
 	Clone(ctx context.Context, src, name string) error
 	Set(ctx context.Context, vm string, args ...string) error
 	Start(ctx context.Context, vm string, timeout time.Duration) error
@@ -302,7 +304,39 @@ func (d *Dispatcher) pause(ctx context.Context, j Job) error {
 		}
 	}
 	d.logf("saving snapshot %s from %s", snap, j.OrbID)
-	return d.VMs.Clone(ctx, j.OrbID, snap)
+	if err := d.VMs.Clone(ctx, j.OrbID, snap); err != nil {
+		return err
+	}
+	d.pruneSnapshots(ctx, j.SnapshotID, info)
+	return nil
+}
+
+// pruneSnapshots deletes the snapshot VMs this one replaces. Amp names a project's snapshots
+// snap-<project>-<version>, and a refresh gets a new version, so older ones would pile up. Each
+// orb type has snapshots of its own; a snapshot keeps the hardware of the orb it was cloned
+// from, so only snapshots with the same hardware are replaced. Failures only get logged:
+// the new snapshot is saved either way.
+func (d *Dispatcher) pruneSnapshots(ctx context.Context, id string, orb *vmpal.Info) {
+	i := strings.LastIndex(id, "-")
+	if i <= 0 {
+		return
+	}
+	project := d.SnapshotVM(id[:i+1])
+	vms, err := d.VMs.List(ctx)
+	if err != nil {
+		d.logf("not deleting older snapshots: %v", err)
+		return
+	}
+	for _, vm := range vms {
+		if !strings.HasPrefix(vm.Name, project) || vm.Name == d.SnapshotVM(id) ||
+			vm.CPUs != orb.CPUs || vm.MemoryGB != orb.MemoryGB {
+			continue
+		}
+		d.logf("deleting older snapshot %s", vm.Name)
+		if err := d.VMs.Delete(ctx, vm.Name); err != nil {
+			d.logf("deleting %s: %v", vm.Name, err)
+		}
+	}
 }
 
 // suspend saves a running VM's memory to disk, falling back to shutting it down.

@@ -124,7 +124,7 @@ ORB_OPERATION=delete ORB_ID=amp-T-… vmpal-orb
 
 - A suspended orb keeps its memory in a file next to its disk, up to the orb's memory size. An orb paused to save a snapshot is shut down and loses its memory; its next start is a cold boot, about 7 seconds.
 - `ORB_IMAGE` is ignored: orbs are VMs, not containers. Customize the template instead.
-- Snapshot VMs (`amp-snapshot-*`) are kept until replaced; `amp projects snapshots delete` doesn't reach them. Delete stale ones with `vmpal delete <name> --permanently`.
+- Saving a snapshot deletes the project's older snapshot VMs (`amp-snapshot-*`) of the same orb type, so each project keeps one per type. `amp projects snapshots delete` doesn't reach them; delete them with `vmpal delete <name> --permanently`.
 - Run one provider per token (Amp splits jobs between providers on one token).
 - The Mac must be awake and logged in: vmpal runs as the logged-in user.
 

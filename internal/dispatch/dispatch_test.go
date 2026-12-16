@@ -18,6 +18,7 @@ import (
 type fakeVMs struct {
 	mu           sync.Mutex
 	vms          map[string]string // name → state
+	hw           map[string][2]int // name → CPUs, GB of memory; missing is 4, 8
 	calls        []string
 	startErr     error
 	stopErr      error
@@ -32,7 +33,25 @@ func newFake(vms map[string]string) *fakeVMs {
 	if vms == nil {
 		vms = map[string]string{}
 	}
-	return &fakeVMs{vms: vms}
+	return &fakeVMs{vms: vms, hw: map[string][2]int{}}
+}
+
+func (f *fakeVMs) info(vm string) vmpal.Info {
+	hw, ok := f.hw[vm]
+	if !ok {
+		hw = [2]int{4, 8}
+	}
+	return vmpal.Info{Name: vm, State: f.vms[vm], CPUs: hw[0], MemoryGB: hw[1]}
+}
+
+func (f *fakeVMs) List(_ context.Context) ([]vmpal.Info, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var list []vmpal.Info
+	for vm := range f.vms {
+		list = append(list, f.info(vm))
+	}
+	return list, nil
 }
 
 func (f *fakeVMs) record(format string, args ...any) {
@@ -42,11 +61,11 @@ func (f *fakeVMs) record(format string, args ...any) {
 func (f *fakeVMs) Info(_ context.Context, vm string) (*vmpal.Info, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	state, ok := f.vms[vm]
-	if !ok {
+	if _, ok := f.vms[vm]; !ok {
 		return nil, nil
 	}
-	return &vmpal.Info{Name: vm, State: state}, nil
+	info := f.info(vm)
+	return &info, nil
 }
 
 func (f *fakeVMs) Clone(_ context.Context, src, name string) error {
@@ -60,6 +79,9 @@ func (f *fakeVMs) Clone(_ context.Context, src, name string) error {
 		return errors.New("name taken")
 	}
 	f.vms[name] = "stopped"
+	if hw, ok := f.hw[src]; ok {
+		f.hw[name] = hw
+	}
 	return nil
 }
 
@@ -355,6 +377,30 @@ func TestSpawnRetriesBootstrapAfterResume(t *testing.T) {
 	want := []string{"start amp-T-1", "exec amp-T-1", "exec amp-T-1"}
 	if !slices.Equal(f.calls, want) {
 		t.Fatalf("calls = %q, want %q", f.calls, want)
+	}
+}
+
+func TestSnapshotReplacesOlderOnesOfSameProjectAndType(t *testing.T) {
+	f := newFake(map[string]string{
+		"amp-T-1":                        "running",
+		"amp-snapshot-snap-proj-old":     "stopped", // same project and type: replaced
+		"amp-snapshot-snap-proj-large":   "stopped", // same project, large type: kept
+		"amp-snapshot-snap-other-old":    "stopped", // other project: kept
+		"amp-snapshot-snap-project2-old": "stopped", // shares the prefix "snap-proj": kept
+	})
+	f.hw["amp-snapshot-snap-proj-large"] = [2]int{8, 16}
+	j := Job{Operation: "pause", OrbID: "amp-T-1", SnapshotID: "snap-proj-new"}
+	if err := newDispatcher(t, f).Run(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for vm := range f.vms {
+		left = append(left, vm)
+	}
+	slices.Sort(left)
+	want := []string{"amp-T-1", "amp-snapshot-snap-other-old", "amp-snapshot-snap-proj-large", "amp-snapshot-snap-proj-new", "amp-snapshot-snap-project2-old"}
+	if !slices.Equal(left, want) {
+		t.Fatalf("VMs = %q, want %q", left, want)
 	}
 }
 

@@ -122,6 +122,8 @@ type Info struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	State    string `json:"state"` // e.g. running, stopped
+	CPUs     int    `json:"cpuCount"`
+	MemoryGB int    `json:"memoryGB"`
 	Settings struct {
 		SharedFolders []struct {
 			Name string `json:"name"`
@@ -145,6 +147,21 @@ func (c *Client) Info(ctx context.Context, vm string) (*Info, error) {
 		return nil, fmt.Errorf("vmpal info %s: %w", vm, err)
 	}
 	return &info, nil
+}
+
+// List describes every VM.
+func (c *Client) List(ctx context.Context) ([]Info, error) {
+	out, err := c.quiet(ctx, "list", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		VMs []Info `json:"vms"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return nil, fmt.Errorf("vmpal list: %w", err)
+	}
+	return list.VMs, nil
 }
 
 // Exists reports whether VMPal has a VM by this name or ID.
